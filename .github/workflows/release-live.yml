@@ -1,0 +1,64 @@
+name: Release live
+
+# Live (solidcommunity.net, environments/prod.bicepparam) runs the latest Mashlib release from npm.
+# Dependabot opens a PR when a new Mashlib is published, image.yml builds and smoke-tests it and
+# merges it, and this workflow then:
+#   1. builds the image from main and pushes it to the ODI registry,
+#   2. pins that image in environments/prod.bicepparam (a commit to main),
+#   3. deploys production, only when the repo variable AUTO_DEPLOY_PROD is 'true'. Leave it unset
+#      until the production cutover; the prod environment's required reviewers still apply.
+on:
+  push:
+    branches: [main]
+    paths: [package.json, package-lock.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+concurrency:
+  group: release-live
+  cancel-in-progress: false
+
+jobs:
+  image:
+    uses: ./.github/workflows/image.yml
+    with:
+      envs: '["preview"]'
+    secrets: inherit
+
+  pin:
+    needs: image
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: pin
+        name: Pin the image in environments/prod.bicepparam
+        run: |
+          # Same registry as the preview (the ODI registry, shared with production).
+          registry="$(sed -nE "s|^param image = '([^/]+)/.*|\1|p" environments/preview.bicepparam)"
+          image="${registry}/solidcommunity-gitops:${GITHUB_SHA}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          mashlib="$(node -p "require('./package.json').dependencies.mashlib")"
+          sed -i -E "s|^param image = '.*'|param image = '${image}'|" environments/prod.bicepparam
+          if git diff --quiet; then echo "Already pinned to $image"; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "chore: pin production to Mashlib ${mashlib} (image ${GITHUB_SHA::7})"
+          for i in 1 2 3; do git pull --rebase -q origin main && git push -q origin HEAD:main && exit 0; sleep 5; done
+          exit 1
+
+  deploy:
+    needs: pin
+    if: vars.AUTO_DEPLOY_PROD == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      env: prod
+      image: ${{ needs.pin.outputs.image }}
+    secrets: inherit

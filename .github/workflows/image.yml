@@ -1,9 +1,14 @@
 name: Build image
 
+# Builds the image, pushes it to the registries and smoke-tests it.
+# - push to main: tags <sha> and main. Mashlib bumps (package.json) are built by release-live.yml instead.
+# - pull request: build and smoke test only. A Dependabot PR that bumps Mashlib is merged once the
+#   builds pass, and release-live.yml then builds, pins and (when enabled) deploys it.
+# - workflow_call: used by release-live.yml and solidos-preview.yml.
 on:
   push:
     branches: [main]
-    paths: [Dockerfile, package.json, package-lock.json, config/**, templates/**, docker/**, .github/workflows/image.yml]
+    paths: [Dockerfile, config/**, templates/**, docker/**, .github/workflows/image.yml]
   pull_request:
     paths: [Dockerfile, package.json, package-lock.json, config/**, templates/**, docker/**, .github/workflows/image.yml]
   workflow_dispatch:
@@ -14,8 +19,23 @@ on:
       css_ref:
         description: CSS commit to build (default is the Dockerfile's)
         required: false
+      mashlib_ref:
+        description: SolidOS/mashlib commit or branch to build Mashlib from (default is the npm release in package.json)
+        required: false
       tag:
         description: Extra image tag for this build (e.g. hotfixes-abc123); main is only updated when empty
+        required: false
+  workflow_call:
+    inputs:
+      mashlib_ref:
+        type: string
+        required: false
+      tag:
+        type: string
+        required: false
+      envs:
+        description: JSON list of the environments whose registries get the image
+        type: string
         required: false
 
 permissions:
@@ -26,8 +46,20 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # The test environment holds the Azure login used to push to the test registry.
-    environment: test
+    # Each environment holds the Azure login and registry name it pushes to: test (student
+    # subscription) and preview (ODI subscription, also used by prod). A pull request pushes
+    # nothing, so it builds once, outside any environment (Dependabot can't read their secrets).
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ${{ fromJSON(inputs.envs || (github.event_name == 'pull_request' && '["pr"]') || '["test", "preview"]') }}
+    environment: ${{ matrix.env != 'pr' && matrix.env || '' }}
+    env:
+      BUILD_ARGS: |
+        GITOPS_SHA=${{ github.sha }}
+        ${{ inputs.css_repo && format('CSS_REPO={0}', inputs.css_repo) || '' }}
+        ${{ inputs.css_ref && format('CSS_REF={0}', inputs.css_ref) || '' }}
+        ${{ inputs.mashlib_ref && format('MASHLIB_REF={0}', inputs.mashlib_ref) || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -46,23 +78,65 @@ jobs:
       - name: Log in to the Azure registry
         if: github.event_name != 'pull_request' && vars.AZURE_ACR != ''
         run: az acr login -n "${{ vars.AZURE_ACR }}"
+      # Build once into the local image store, smoke-test that image, then push it.
       - uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' }}
-          build-args: |
-            ${{ inputs.css_repo && format('CSS_REPO={0}', inputs.css_repo) || '' }}
-            ${{ inputs.css_ref && format('CSS_REF={0}', inputs.css_ref) || '' }}
+          load: true
+          tags: sc-smoke
+          build-args: ${{ env.BUILD_ARGS }}
+      - name: Smoke test
+        env:
+          MASHLIB_REF: ${{ inputs.mashlib_ref }}
+        run: |
+          docker run -d --name sc -p 3000:3000 -e CSS_BASE_URL=http://localhost:3000/ -e CSS_ROOT_FILE_PATH=/tmp/data sc-smoke
+          for i in $(seq 1 60); do curl -fsS http://localhost:3000/.well-known/openid-configuration >/dev/null && break; sleep 2; done
+          curl -fsS http://localhost:3000/.well-known/openid-configuration >/dev/null || { docker logs sc; exit 1; }
+          curl -fsS -H 'Accept: text/html' http://localhost:3000/ | grep -q 'id="acceptable-use"' || { echo "Landing page not served at the root"; exit 1; }
+          curl -fsS http://localhost:3000/.well-known/sc/site.css >/dev/null || { echo "Site stylesheet not served"; exit 1; }
+          curl -fsS http://localhost:3000/.well-known/sc/build.json
+          # Any other HTML request gets Mashlib (here a 401 for a resource that does not exist, so no -f).
+          page="$(curl -sS -H 'Accept: text/html' http://localhost:3000/smoke-test/)"
+          echo "$page" | grep -q mashlib || { echo "Mashlib not served as default UI"; exit 1; }
+          if [ -n "$MASHLIB_REF" ]; then
+            # Built from git: the page loads the bundle from this server.
+            curl -fsS -o /dev/null http://localhost:3000/mashlib.min.js || { echo "Mashlib bundle not served"; exit 1; }
+          else
+            # npm release: the page loads that exact version from jsDelivr.
+            version="$(node -p "require('./package.json').dependencies.mashlib")"
+            echo "$page" | grep -q "cdn.jsdelivr.net/npm/mashlib@${version}/dist/mashlib.min.js" || { echo "Page does not load Mashlib ${version} from jsDelivr"; exit 1; }
+          fi
+      - uses: docker/build-push-action@v6
+        if: github.event_name != 'pull_request'
+        with:
+          context: .
+          push: true
+          build-args: ${{ env.BUILD_ARGS }}
           tags: |
             ${{ !inputs.tag && format('ghcr.io/{0}:{1}', github.repository, github.sha) || '' }}
             ${{ !inputs.tag && format('ghcr.io/{0}:main', github.repository) || '' }}
             ${{ !inputs.tag && vars.AZURE_ACR != '' && format('{0}.azurecr.io/solidcommunity-gitops:{1}', vars.AZURE_ACR, github.sha) || '' }}
             ${{ !inputs.tag && vars.AZURE_ACR != '' && format('{0}.azurecr.io/solidcommunity-gitops:main', vars.AZURE_ACR) || '' }}
             ${{ inputs.tag && vars.AZURE_ACR != '' && format('{0}.azurecr.io/solidcommunity-gitops:{1}', vars.AZURE_ACR, inputs.tag) || '' }}
-      - name: Smoke test
+
+  # Live follows the latest Mashlib release: merge Dependabot's Mashlib PRs once the builds pass.
+  automerge-mashlib:
+    needs: build
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v2
+      - name: Merge and release
+        if: steps.meta.outputs.dependency-names == 'mashlib'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          docker build -t sc-smoke ${{ inputs.css_repo && format('--build-arg CSS_REPO={0}', inputs.css_repo) || '' }} ${{ inputs.css_ref && format('--build-arg CSS_REF={0}', inputs.css_ref) || '' }} .
-          docker run -d --name sc -p 3000:3000 -e CSS_BASE_URL=http://localhost:3000/ -e CSS_ROOT_FILE_PATH=/tmp/data sc-smoke
-          for i in $(seq 1 60); do curl -fsS http://localhost:3000/.well-known/openid-configuration >/dev/null && break; sleep 2; done
-          curl -fsS http://localhost:3000/.well-known/openid-configuration >/dev/null || { docker logs sc; exit 1; }
-          curl -fsS -H 'Accept: text/html' http://localhost:3000/ | grep -q mashlib || { echo "Mashlib not served as default UI"; exit 1; }
+          gh pr merge --squash "$PR_URL"
+          # A merge made with GITHUB_TOKEN does not start push workflows, so start the release here.
+          gh workflow run release-live.yml --ref main -R "$GITHUB_REPOSITORY"

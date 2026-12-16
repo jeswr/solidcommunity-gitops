@@ -1,0 +1,93 @@
+name: SolidOS test environment
+
+# Keeps the SolidOS test environment (environments/preview.bicepparam, solidos.solid-experiments.org)
+# on the SolidOS team's latest Mashlib: Mashlib built from their working branch, which is
+# `staging` (main only receives releases, which live already gets from npm). Set the repo variable
+# SOLIDOS_MASHLIB_BRANCH to follow another branch.
+#
+# Checked hourly. The image is rebuilt and redeployed only when that branch or this repo's main
+# has moved since the running build, read from /.well-known/sc/build.json on the preview.
+# Run it by hand to deploy a specific branch or commit, or with force to redeploy anyway.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: SolidOS/mashlib branch or commit (default staging, or SOLIDOS_MASHLIB_BRANCH)
+        required: false
+      force:
+        description: Rebuild and redeploy even if the preview already runs this build
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+concurrency:
+  group: solidos-preview
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      sha: ${{ steps.check.outputs.sha }}
+      tag: ${{ steps.check.outputs.tag }}
+      image: ${{ steps.check.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          REF: ${{ inputs.ref || vars.SOLIDOS_MASHLIB_BRANCH || 'staging' }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          if [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
+            sha="$REF"
+          else
+            sha="$(git ls-remote https://github.com/SolidOS/mashlib.git "refs/heads/$REF" | cut -f1)"
+          fi
+          [ -n "$sha" ] || { echo "::error::SolidOS/mashlib has no branch $REF"; exit 1; }
+          tag="solidos-${sha::12}-${GITHUB_SHA::7}"
+          registry="$(sed -nE "s|^param image = '([^/]+)/.*|\1|p" environments/preview.bicepparam)"
+          base="$(sed -nE "s|^param baseUrl = '([^']+)'.*|\1|p" environments/preview.bicepparam)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image=${registry}/solidcommunity-gitops:${tag}" >> "$GITHUB_OUTPUT"
+          echo "Mashlib $REF is at $sha"
+
+          # What does the preview run now? A cold start can take a minute, hence the retries.
+          code="$(curl -sS -o build.json -w '%{http_code}' --retry 3 --retry-all-errors --max-time 90 "${base}.well-known/sc/build.json" || true)"
+          echo "Preview build.json: HTTP $code"; cat build.json 2>/dev/null || true; echo
+          build=true
+          if [ "$FORCE" = true ]; then
+            echo "Forced"
+          elif [ "$code" = 200 ] && [ "$(jq -r .mashlibRef build.json)" = "$sha" ] && [ "$(jq -r .gitops build.json)" = "$GITHUB_SHA" ]; then
+            build=false; echo "The preview already runs this build"
+          elif [[ "$code" =~ ^(000|502|503|504)$ ]]; then
+            # The site is down or stopped; leave it to a person rather than redeploy every hour.
+            # (Images from before build.json existed answer 404 or 500, and do get replaced.)
+            build=false; echo "::warning::Preview not reachable (HTTP $code); not redeploying. Run by hand with force if needed."
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    uses: ./.github/workflows/image.yml
+    with:
+      mashlib_ref: ${{ needs.check.outputs.sha }}
+      tag: ${{ needs.check.outputs.tag }}
+      envs: '["preview"]'
+    secrets: inherit
+
+  deploy:
+    needs: [check, image]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      env: preview
+      image: ${{ needs.check.outputs.image }}
+    secrets: inherit
