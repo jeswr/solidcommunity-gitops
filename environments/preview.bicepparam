@@ -15,14 +15,17 @@ param extraArgs = '--loggingLevel info'
 param maxOldSpaceMb = 1280
 param storageSku = 'Premium_LRS'
 param shareQuotaGb = 100
-// Fresh root whenever the landing page changes (v4: the ODI logo was removed from it): the landing page (templates/root/wac/index.html) is only written
-// when the root is created, and the earlier data belonged to the old azurewebsites.net base URL.
-// That data stays in the share root.
-param dataSubPath = 'v4'
+// Fresh root whenever the landing page or the base URL changes (v5: moved from
+// solidos.solid-experiments.org to solidos.demo.theodi.org). The landing page
+// (templates/root/wac/index.html) is only written when the root is created, and account data
+// holds absolute pod and WebID URLs for the old base URL. Earlier roots (v1-v4) stay in the share.
+param dataSubPath = 'v5'
 
-// Served at solidos.solid-experiments.org (Cloudflare DNS, managed by ODI). The records must be
-// DNS only (grey cloud), or the managed certificate can't be issued or renewed:
-//   CNAME solidos        -> sc-preview-a34dqfq3bqsng.azurewebsites.net
-//   TXT   asuid.solidos  =  the customDomainVerificationId deployment output
-param baseUrl = 'https://solidos.solid-experiments.org/'
-param managedCertHostName = 'solidos.solid-experiments.org'
+// Served at solidos.demo.theodi.org (theodi.org zone on Cloudflare, managed by ODI). The records
+// must exist before deploying, and be DNS only (grey cloud), or the managed certificate can't be
+// issued or renewed (Cloudflare's free edge certificate wouldn't cover a second-level name anyway):
+//   CNAME solidos.demo        -> sc-preview-a34dqfq3bqsng.azurewebsites.net
+//   TXT   asuid.solidos.demo  =  the customDomainVerificationId deployment output
+// Earlier host: solidos.solid-experiments.org (its binding stays on the site until removed).
+param baseUrl = 'https://solidos.demo.theodi.org/'
+param managedCertHostName = 'solidos.demo.theodi.org'
