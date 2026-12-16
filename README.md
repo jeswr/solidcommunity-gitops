@@ -3,6 +3,11 @@
 GitOps prototype for running [solidcommunity.net](https://solidcommunity.net) on Azure.
 It is prototyped here and will move to the ODI organisation.
 
+> **Status:** we are testing this setup with the SolidOS team, on a preview at
+> <https://solidos.solid-experiments.org/>, before discussing a possible migration with the
+> wider Solid community. Nothing has been decided yet, and solidcommunity.net still runs on
+> its existing server.
+
 The aim is to have as few custom parts as possible: upstream Community Solid Server (CSS),
 Mashlib as the UI, a config file, and the Azure deployment. There is no `@solid/pivot`, no
 forked CSS release and no custom components.
