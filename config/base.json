@@ -149,7 +149,7 @@
       }
     },
     {
-      "comment": "Serve the Mashlib databrowser as the default HTML representation. templates/databrowser.html is Mashlib's own page, loading the bundle from jsDelivr (Brotli, cached at the edge) instead of sending the 3.8 MB file uncompressed from App Service.",
+      "comment": "Serve the Mashlib databrowser as the default HTML representation. templates/databrowser.html is written at build time by docker/databrowser-page.js from Mashlib's own page; an npm release loads the bundle from jsDelivr (Brotli, cached at the edge) instead of sending the 3.8 MB file uncompressed from App Service.",
       "@id": "urn:solid-server:default:DefaultUiConverter",
       "@type": "ConstantConverter",
       "contentType": "text/html",

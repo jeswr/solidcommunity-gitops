@@ -1,0 +1,15 @@
+# Live runs the latest Mashlib release: Dependabot opens a PR for each new version on npm, and
+# .github/workflows/image.yml merges it once the image builds and passes its smoke test.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: daily
+      time: '06:00'
+      timezone: Europe/London
+    allow:
+      - dependency-name: mashlib
+    versioning-strategy: increase
+    commit-message:
+      prefix: deps

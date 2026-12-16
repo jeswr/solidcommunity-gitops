@@ -5,9 +5,10 @@ using '../infra/main.bicep'
 // production, with its own plan, storage and network.
 param env = 'preview'
 param planSku = 'B1'
-// CSS main plus the fork fixes (#132, #135, #136, #138-#140): upstream main alone crashes about hourly.
-// Built by the image workflow from this branch (with the redesign merged in) with
-// css_repo=https://github.com/jeswr/CommunitySolidServer.git, css_ref=ca52454c297e54ecbf4ab83ebdae6ef4335c8512.
+// The SolidOS team's latest Mashlib: the SolidOS test environment workflow (solidos-preview.yml)
+// builds Mashlib from SolidOS/mashlib staging and deploys it with its own image tag, overriding
+// this value. It is only the fallback for a manual deploy, and its registry is the one that
+// workflow and Release live push to. CSS is the Dockerfile's (main plus the fork fixes).
 param image = 'odisolidcommunity.azurecr.io/solidcommunity-gitops:redesign-4e4e6c25d'
 param pullIdentityName = 'sc-runtime'
 param cssConfig = 'config/test.json'

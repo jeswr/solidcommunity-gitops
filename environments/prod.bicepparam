@@ -1,7 +1,8 @@
 using '../infra/main.bicep'
 
 // Production: solidcommunity.net, one pod per subdomain, behind Cloudflare (proxied, SSL mode
-// Full (strict)). Deployed only by a manual run of the Deploy workflow with env=prod.
+// Full (strict)). Deployed by a manual run of the Deploy workflow with env=prod, or by the
+// Release live workflow when the repo variable AUTO_DEPLOY_PROD is 'true'.
 param env = 'prod'
 
 // B1 handled the test benchmarks, but it has one slow vCPU and 1.75 GB. P1v3 gives 2 faster vCPUs
@@ -9,10 +10,10 @@ param env = 'prod'
 // overlapped restart App Service does, and the heap can grow for ~20k pods.
 param planSku = 'P1v3'
 
-// The GHCR package is private today. Either make it public, or create a registry and a pull
-// identity in the production resource group (as for test) and switch to them here.
-param image = 'ghcr.io/jeswr/solidcommunity-gitops:be94fc6c2af6c5db3c842eae18c62088a55c5228'
-param pullIdentityName = ''
+// Pinned by the Release live workflow: the image built from main with the latest Mashlib
+// release, in the ODI registry shared with the preview. Don't edit by hand except to roll back.
+param image = 'odisolidcommunity.azurecr.io/solidcommunity-gitops:redesign-4e4e6c25d'
+param pullIdentityName = 'sc-runtime'
 
 param cssConfig = 'config/solidcommunity.net.json'
 param baseUrl = 'https://solidcommunity.net/'

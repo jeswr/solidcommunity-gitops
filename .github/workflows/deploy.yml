@@ -1,8 +1,12 @@
 name: Deploy
 
 # GitOps: an environment's desired state is environments/<env>.bicepparam (image tag,
-# SKU, base URL). Merging a change to it, or to infra/, deploys test. Production is only
-# deployed by running this workflow by hand with env=prod.
+# SKU, base URL). Merging a change to it, or to infra/, deploys test.
+# - prod: release-live.yml deploys it when the repo variable AUTO_DEPLOY_PROD is 'true' (after the
+#   cutover), or run this workflow by hand with env=prod. Either way the prod environment's
+#   required reviewers, if any, approve it.
+# - preview (the SolidOS test environment): solidos-preview.yml deploys it with a Mashlib built
+#   from SolidOS's working branch. Run that workflow (with force) to redeploy the preview.
 on:
   push:
     branches: [main]
@@ -14,7 +18,7 @@ on:
         required: true
         default: test
         type: choice
-        options: [test, preview, prod]
+        options: [test, prod]
       stop_first:
         description: >-
           Stop the site before deploying and start it afterwards. About 4 minutes down, but
@@ -23,25 +27,38 @@ on:
         required: false
         default: false
         type: boolean
+  workflow_call:
+    inputs:
+      env:
+        type: string
+        required: true
+      image:
+        description: Image to run instead of the one in the bicepparam file
+        type: string
+        required: false
+      stop_first:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   id-token: write
   contents: read
-
-concurrency:
-  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.env || 'test' }}
-  cancel-in-progress: false
 
 jobs:
   deploy:
     # Skipped until the Azure environment is set up (see README).
     if: vars.AZURE_RESOURCE_GROUP != ''
     runs-on: ubuntu-latest
-    # A push only ever deploys test. prod needs a manual run (and the prod environment's reviewers).
-    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.env || 'test' }}
+    # A push only ever deploys test.
+    environment: ${{ inputs.env || 'test' }}
+    concurrency:
+      group: deploy-${{ inputs.env || 'test' }}
+      cancel-in-progress: false
     env:
-      ENV_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.env || 'test' }}
-      STOP_FIRST: ${{ github.event_name == 'workflow_dispatch' && inputs.stop_first }}
+      ENV_NAME: ${{ inputs.env || 'test' }}
+      STOP_FIRST: ${{ inputs.stop_first || false }}
+      IMAGE: ${{ inputs.image }}
       RG: ${{ vars.AZURE_RESOURCE_GROUP }}
     steps:
       - uses: actions/checkout@v4
@@ -62,12 +79,15 @@ jobs:
           ORIGIN_CERT_PFX: ${{ secrets.ORIGIN_CERT_PFX }}
           ORIGIN_CERT_PASSWORD: ${{ secrets.ORIGIN_CERT_PASSWORD }}
         run: |
+          image_param=()
+          if [ -n "$IMAGE" ]; then image_param=(--parameters image="$IMAGE"); fi
           az deployment group create \
             --resource-group "$RG" \
             --name "sc-${{ github.run_id }}" \
             --parameters "environments/${ENV_NAME}.bicepparam" \
             --parameters smtpPassword="$SMTP_PASSWORD" \
             --parameters certificatePfx="$ORIGIN_CERT_PFX" certificatePassword="$ORIGIN_CERT_PASSWORD" \
+            "${image_param[@]}" \
             --query properties.outputs -o json
       - name: Start the site
         if: always() && env.STOP_FIRST == 'true'

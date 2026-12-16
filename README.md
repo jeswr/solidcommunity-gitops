@@ -24,7 +24,7 @@ forked CSS release and no custom components.
 | `templates/root/wac/.acl` | Public, read-only server root. |
 | `templates/root/wac/index.html` | Landing page, served for the root container to browsers (upstream `IndexRepresentationStore`). Holds the acceptable use policy. Only written when the root is first created, so an existing root needs it copied in by hand. |
 | `templates/pod/wac` | SolidOS pod template, copied from SolidOS/css-mashlib@5cb4457 (identical to pivot's). |
-| `templates/databrowser.html` | Mashlib's own page, loading the bundle and stylesheet from jsDelivr (Brotli, edge-cached) at the version in `package.json`. Keep the two in step. |
+| `docker/databrowser-page.js` | Writes `templates/databrowser.html` at build time from the installed Mashlib's own page. An npm release loads its bundle and stylesheet from jsDelivr (Brotli, edge-cached) at that exact version; a build from git serves them from the server. Also writes `/.well-known/sc/build.json` (repo commit, Mashlib version and git commit). |
 | `templates/identity/password/login.html.ejs` | Login page in the site layout. Accepts a bare username so that NSS-migrated accounts (`<user>@users.css.pod`) can still log in. |
 | `templates/identity/password/register.html.ejs` | Sign-up asks for a name and username and creates the account's Pod and WebID straight away, so every account has one. |
 | `templates/identity/account/resource.html.ejs` | Simple account page: your Pod, your WebID, change email, change password. The upstream lists (extra logins, Pods, WebIDs, tokens) sit under "Advanced settings". |
@@ -33,9 +33,34 @@ forked CSS release and no custom components.
 | `templates/static/` | Stylesheet, the header's profile menu (name and picture from the WebID profile) and the Solid logo, served under `/.well-known/sc/`. |
 | `infra/main.bicep` | App Service (Linux, sitecontainers) with an Azure Files share over a private endpoint. Based on theodi/css-azure-deployment. |
 | `environments/<env>.bicepparam` | Desired state of each environment: image, SKU, base URL. |
-| `.github/workflows/image.yml` | Builds the image, smoke-tests it and pushes it to GHCR. |
-| `.github/workflows/deploy.yml` | Deploys test when `infra/` or `environments/` change on `main`. Production only on a manual run. |
+| `.github/workflows/image.yml` | Builds the image, smoke-tests it and pushes it to GHCR and the environment's registry. Merges Dependabot's Mashlib PRs once they pass. |
+| `.github/workflows/deploy.yml` | Deploys test when `infra/` or `environments/` change on `main`. Production on a manual run, or from Release live. |
+| `.github/workflows/release-live.yml` | Live: builds `main` with the Mashlib release in `package.json`, pins it in `environments/prod.bicepparam` and deploys it if `AUTO_DEPLOY_PROD` is on. |
+| `.github/workflows/solidos-preview.yml` | SolidOS test environment: hourly, rebuilds with Mashlib from SolidOS/mashlib `staging` and redeploys when it has moved. |
+| `.github/dependabot.yml` | Daily check for a new Mashlib release on npm. |
 | `docs/cutover-runbook.md` | Moving solidcommunity.net from the droplet to Azure, and back if needed. |
+
+## Mashlib versions
+
+There are two configurations, both built from `main` of this repo:
+
+- **Live** (`environments/prod.bicepparam`, solidcommunity.net) runs the latest Mashlib release from npm.
+  Dependabot checks npm every morning and opens a PR when a new version is out. The image workflow
+  builds and smoke-tests it, then merges the PR and starts **Release live**, which builds the image,
+  pins it in `environments/prod.bicepparam` (a commit to `main`) and deploys production. The deploy
+  only runs while the repo variable `AUTO_DEPLOY_PROD` is `true`; until the cutover, leave it unset and
+  the pinned image waits for a manual **Deploy** with `env=prod`. Roll back by reverting the pin commit
+  and running Deploy.
+- **The SolidOS test environment** (`environments/preview.bicepparam`, solidos.solid-experiments.org)
+  runs Mashlib built from the SolidOS team's working branch, `staging` (`main` there only receives
+  releases). **SolidOS test environment** checks every hour and rebuilds and redeploys when that
+  branch, or `main` here, has moved since the running build (read from
+  `/.well-known/sc/build.json`). Set the repo variable `SOLIDOS_MASHLIB_BRANCH` to follow another
+  branch, or run the workflow by hand with a branch or commit, or with `force`.
+
+Both push to the registry in the `preview` environment's `AZURE_ACR`, which is the one named in
+`environments/preview.bicepparam`. GitHub Actions needs no extra permission to merge: the merge uses
+the workflow's own token.
 
 ## Why CSS comes from git, not npm
 
